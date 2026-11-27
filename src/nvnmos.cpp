@@ -676,7 +676,7 @@ namespace nvnmos
         const auto host_name = 0 != host_name_ && 0 != *host_name_ ? utility::s2us(host_name_) : web::hosts::experimental::host_name();
         const auto dot = host_name.find(U('.'));
         // if the domain is not specified, get it from the specified fully-qualified host name or use the default (system) domain
-        const auto domain = 0 != domain_ ? utility::s2us(domain_) : utility::string_t::npos != dot ? host_name.substr(dot + 1) : nmos::get_domain({});
+        const auto domain = 0 != domain_ && 0 != *domain_ ? utility::s2us(domain_) : utility::string_t::npos != dot ? host_name.substr(dot + 1) : nmos::get_domain({});
         // if the host name is not fully-qualified, append the domain
         return std::make_pair(utility::string_t::npos != dot ? host_name : host_name + U('.') + domain, domain);
     }
@@ -688,9 +688,18 @@ namespace nvnmos
 
         nmos::settings settings;
 
-        const auto host_name_domain = make_host_name_domain(config.host_name, 0 != config.network_services ? config.network_services->domain : 0);
+        const auto domain = 0 != config.network_services ? config.network_services->domain : 0;
+        const auto host_name_domain = make_host_name_domain(config.host_name, domain);
         web::json::insert(settings, std::make_pair(nmos::fields::host_name, host_name_domain.first));
         web::json::insert(settings, std::make_pair(nmos::fields::domain, host_name_domain.second));
+
+        // a local domain is browsed via mDNS only; any other domain specified explicitly, or by a configured fully-qualified
+        // host name, is browsed via unicast DNS-SD only, so that a failure of unicast DNS-SD cannot lead to registration with
+        // a Registry found via mDNS; an automatic domain, including one from a fully-qualified system host name, is browsed
+        // via unicast DNS-SD with fallback to mDNS, per VSF TR-10-9 Section 15
+        const bool local_domain = boost::iequals(host_name_domain.second, U("local")) || boost::iequals(host_name_domain.second, U("local."));
+        const bool explicit_domain = (0 != domain && 0 != *domain) || (0 != config.host_name && boost::algorithm::contains(config.host_name, "."));
+        web::json::insert(settings, std::make_pair(nmos::fields::dns_sd_browse_mode, local_domain ? 2 /* mdns */ : explicit_domain ? 1 /* unicast */ : 0 /* both */));
 
         if (0 != config.label)
         {
