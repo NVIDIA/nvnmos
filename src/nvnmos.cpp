@@ -820,12 +820,19 @@ namespace nvnmos
         if (0 != config.network_services)
         {
             const auto& services = *config.network_services;
-            if (0 != services.registration_address)
+            // treat an empty string like null
+            const auto null_if_empty = [](const char* s) { return 0 != s && 0 != *s ? s : nullptr; };
+            const auto registration_address = null_if_empty(services.registration_address);
+            const auto registration_version = null_if_empty(services.registration_version);
+            const auto system_address = null_if_empty(services.system_address);
+            const auto system_version = null_if_empty(services.system_version);
+
+            if (0 != registration_address)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::registry_address, utility::s2us(services.registration_address)));
+                web::json::insert(settings, std::make_pair(nmos::fields::registry_address, utility::s2us(registration_address)));
             }
             // disable DNS-SD when a fixed registration_address is specified (or port 65535 without registration_address)
-            if (0 != services.registration_address || 65535 == services.registration_port)
+            if (0 != registration_address || 65535 == services.registration_port)
             {
                 // disable DNS-SD discovery
                 web::json::insert(settings, std::make_pair(nmos::fields::highest_pri, nmos::service_priorities::no_priority));
@@ -833,20 +840,20 @@ namespace nvnmos
                 web::json::insert(settings, std::make_pair(nmos::fields::pri, nmos::service_priorities::no_priority));
             }
             // default to port 80 when port 0 is specified (or port 65535 without registration_address)
-            web::json::insert(settings, std::make_pair(nmos::fields::registration_port, 0 != services.registration_port && (0 != services.registration_address || 65535 != services.registration_port) ? services.registration_port : 80));
-            if (0 != services.registration_version)
+            web::json::insert(settings, std::make_pair(nmos::fields::registration_port, 0 != services.registration_port && (0 != registration_address || 65535 != services.registration_port) ? services.registration_port : 80));
+            if (0 != registration_version)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::registry_version, utility::s2us(services.registration_version)));
+                web::json::insert(settings, std::make_pair(nmos::fields::registry_version, utility::s2us(registration_version)));
             }
 
-            if (0 != services.system_address)
+            if (0 != system_address)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::system_address, utility::s2us(services.system_address)));
+                web::json::insert(settings, std::make_pair(nmos::fields::system_address, utility::s2us(system_address)));
             }
             web::json::insert(settings, std::make_pair(nmos::fields::system_port, 0 != services.system_port ? services.system_port : 80));
-            if (0 != services.system_version)
+            if (0 != system_version)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::system_version, utility::s2us(services.system_version)));
+                web::json::insert(settings, std::make_pair(nmos::fields::system_version, utility::s2us(system_version)));
             }
         }
 
