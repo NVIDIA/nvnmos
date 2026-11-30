@@ -1117,6 +1117,13 @@ namespace nvnmos
         // (if this callback is specified, an 'empty' std::function is not allowed)
         return [](const nmos::resource& receiver, const nmos::resource& connection_receiver, const utility::string_t& transport_file_type, const utility::string_t& transport_file_data, slog::base_gate& gate)
         {
+            // BCP-007-03: MXL receivers do not use transport_file (non-null data is rejected here when parsed)
+            const nmos::transport transport_subclassification{nmos::fields::transport(receiver.data)};
+            if (nmos::transports::mxl == nmos::transport_base(transport_subclassification))
+            {
+                throw std::runtime_error("MXL does not use a transport_file");
+            }
+
             const auto validate_sdp_parameters = [](const web::json::value& receiver, const nmos::sdp_parameters& sdp_params)
             {
                 if (nmos::equals_media_type(nmos::media_types::video_jxsv, nmos::get_media_type(sdp_params)))
