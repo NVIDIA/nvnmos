@@ -676,7 +676,7 @@ namespace nvnmos
         const auto host_name = 0 != host_name_ && 0 != *host_name_ ? utility::s2us(host_name_) : web::hosts::experimental::host_name();
         const auto dot = host_name.find(U('.'));
         // if the domain is not specified, get it from the specified fully-qualified host name or use the default (system) domain
-        const auto domain = 0 != domain_ ? utility::s2us(domain_) : utility::string_t::npos != dot ? host_name.substr(dot + 1) : nmos::get_domain({});
+        const auto domain = 0 != domain_ && 0 != *domain_ ? utility::s2us(domain_) : utility::string_t::npos != dot ? host_name.substr(dot + 1) : nmos::get_domain({});
         // if the host name is not fully-qualified, append the domain
         return std::make_pair(utility::string_t::npos != dot ? host_name : host_name + U('.') + domain, domain);
     }
@@ -688,9 +688,18 @@ namespace nvnmos
 
         nmos::settings settings;
 
-        const auto host_name_domain = make_host_name_domain(config.host_name, 0 != config.network_services ? config.network_services->domain : 0);
+        const auto domain = 0 != config.network_services ? config.network_services->domain : 0;
+        const auto host_name_domain = make_host_name_domain(config.host_name, domain);
         web::json::insert(settings, std::make_pair(nmos::fields::host_name, host_name_domain.first));
         web::json::insert(settings, std::make_pair(nmos::fields::domain, host_name_domain.second));
+
+        // a local domain is browsed via mDNS only; any other domain specified explicitly, or by a configured fully-qualified
+        // host name, is browsed via unicast DNS-SD only, so that a failure of unicast DNS-SD cannot lead to registration with
+        // a Registry found via mDNS; an automatic domain, including one from a fully-qualified system host name, is browsed
+        // via unicast DNS-SD with fallback to mDNS, per VSF TR-10-9 Section 15
+        const bool local_domain = boost::iequals(host_name_domain.second, U("local")) || boost::iequals(host_name_domain.second, U("local."));
+        const bool explicit_domain = (0 != domain && 0 != *domain) || (0 != config.host_name && boost::algorithm::contains(config.host_name, "."));
+        web::json::insert(settings, std::make_pair(nmos::fields::dns_sd_browse_mode, local_domain ? 2 /* mdns */ : explicit_domain ? 1 /* unicast */ : 0 /* both */));
 
         if (0 != config.label)
         {
@@ -811,12 +820,19 @@ namespace nvnmos
         if (0 != config.network_services)
         {
             const auto& services = *config.network_services;
-            if (0 != services.registration_address)
+            // treat an empty string like null
+            const auto null_if_empty = [](const char* s) { return 0 != s && 0 != *s ? s : nullptr; };
+            const auto registration_address = null_if_empty(services.registration_address);
+            const auto registration_version = null_if_empty(services.registration_version);
+            const auto system_address = null_if_empty(services.system_address);
+            const auto system_version = null_if_empty(services.system_version);
+
+            if (0 != registration_address)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::registry_address, utility::s2us(services.registration_address)));
+                web::json::insert(settings, std::make_pair(nmos::fields::registry_address, utility::s2us(registration_address)));
             }
             // disable DNS-SD when a fixed registration_address is specified (or port 65535 without registration_address)
-            if (0 != services.registration_address || 65535 == services.registration_port)
+            if (0 != registration_address || 65535 == services.registration_port)
             {
                 // disable DNS-SD discovery
                 web::json::insert(settings, std::make_pair(nmos::fields::highest_pri, nmos::service_priorities::no_priority));
@@ -824,20 +840,20 @@ namespace nvnmos
                 web::json::insert(settings, std::make_pair(nmos::fields::pri, nmos::service_priorities::no_priority));
             }
             // default to port 80 when port 0 is specified (or port 65535 without registration_address)
-            web::json::insert(settings, std::make_pair(nmos::fields::registration_port, 0 != services.registration_port && (0 != services.registration_address || 65535 != services.registration_port) ? services.registration_port : 80));
-            if (0 != services.registration_version)
+            web::json::insert(settings, std::make_pair(nmos::fields::registration_port, 0 != services.registration_port && (0 != registration_address || 65535 != services.registration_port) ? services.registration_port : 80));
+            if (0 != registration_version)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::registry_version, utility::s2us(services.registration_version)));
+                web::json::insert(settings, std::make_pair(nmos::fields::registry_version, utility::s2us(registration_version)));
             }
 
-            if (0 != services.system_address)
+            if (0 != system_address)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::system_address, utility::s2us(services.system_address)));
+                web::json::insert(settings, std::make_pair(nmos::fields::system_address, utility::s2us(system_address)));
             }
             web::json::insert(settings, std::make_pair(nmos::fields::system_port, 0 != services.system_port ? services.system_port : 80));
-            if (0 != services.system_version)
+            if (0 != system_version)
             {
-                web::json::insert(settings, std::make_pair(nmos::fields::system_version, utility::s2us(services.system_version)));
+                web::json::insert(settings, std::make_pair(nmos::fields::system_version, utility::s2us(system_version)));
             }
         }
 
