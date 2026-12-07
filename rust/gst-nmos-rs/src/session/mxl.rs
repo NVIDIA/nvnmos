@@ -787,6 +787,24 @@ mod tests {
         }
 
         #[test]
+        fn activation_to_existing_flow_with_repeated_other_format_fails() {
+            // MXL 1.1.0's mxlsink writes `format` twice.
+            let domain = domain_with_flow_def(Some(&format!(
+                r#"{{"id":"{FLOW_ID_A}","format":"urn:x-nmos:format:audio","media_type":"audio/float32","format":"urn:x-nmos:format:audio"}}"#
+            )));
+            let plan = activate_video_receiver(&domain);
+            assert!(matches!(plan.inner, InnerConfig::Fake { .. }));
+            match plan.ack {
+                ActivationAck::Failure { reason } => assert!(
+                    reason.contains("urn:x-nmos:format:audio")
+                        && reason.contains("urn:x-nmos:format:video"),
+                    "reason must name both formats: {reason}"
+                ),
+                ActivationAck::Success => panic!("expected failure ack for an audio flow"),
+            }
+        }
+
+        #[test]
         fn activation_to_existing_flow_with_same_format_succeeds() {
             let domain = domain_with_flow_def(Some(&video_flow_def(FLOW_ID_A)));
             let plan = activate_video_receiver(&domain);
