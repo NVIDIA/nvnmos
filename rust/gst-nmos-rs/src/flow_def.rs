@@ -213,8 +213,12 @@ pub(crate) struct FlowResolution {
 /// at all is an error; missing individual fields surface as empty
 /// `id` / [`FlowFormat::Unspecified`] in the returned struct.
 pub(crate) fn read_flow_def_meta(text: &str) -> Result<FlowDefMeta, FlowDefError> {
-    let raw: RawFlowDef =
+    // A repeated name keeps its last value, as in mxlsrc. MXL 1.1.0's
+    // mxlsink writes `format` twice.
+    let value: serde_json::Value =
         serde_json::from_str(text).map_err(|source| FlowDefError::Parse { source })?;
+    let raw: RawFlowDef =
+        serde_json::from_value(value).map_err(|source| FlowDefError::Parse { source })?;
     let id = raw.id.unwrap_or_default();
     let format = match raw.format {
         None => FlowFormat::Unspecified,
@@ -953,6 +957,16 @@ mod tests {
         let m = read_flow_def_meta(&video_flow_def(UUID_A)).unwrap();
         assert_eq!(m.id, UUID_A);
         assert_eq!(m.format, FlowFormat::Video);
+    }
+
+    #[test]
+    fn repeated_name_keeps_last_value() {
+        let m = read_flow_def_meta(&format!(
+            r#"{{"id":"{UUID_A}","format":"urn:x-nmos:format:video","id":"{UUID_B}","format":"urn:x-nmos:format:data"}}"#
+        ))
+        .unwrap();
+        assert_eq!(m.id, UUID_B);
+        assert_eq!(m.format, FlowFormat::Data);
     }
 
     #[test]
