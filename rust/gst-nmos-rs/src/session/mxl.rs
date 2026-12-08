@@ -418,10 +418,21 @@ pub(super) fn resolve_activation_inner_mxl(
     // A Receiver's activation transport file is its own flow_def with the
     // active flow id spliced in, so it does not describe the Sender's flow.
     // When that flow already exists in the Domain, its format must match.
-    // A flow that is absent or unreadable may still be being created;
-    // `mxlsrc` waits for it.
+    // An absent flow may still be being created; `mxlsrc` waits for it.
     if settings.side == Side::Receiver && flow.format != FlowFormat::Unspecified {
-        if let Some(existing) = read_existing_flow_format(&settings.mxl_domain_path, &flow.id) {
+        let existing =
+            read_existing_flow_format(&settings.mxl_domain_path, &flow.id).map_err(|e| {
+                Box::new(ActivationPlan {
+                    inner: InnerConfig::Fake {
+                        kind: FakeKind::Misconfigured,
+                        detail: "activated MXL flow has an invalid flow_def".into(),
+                    },
+                    ack: ActivationAck::Failure {
+                        reason: format!("{element}: activation rejected — {e:#}"),
+                    },
+                })
+            })?;
+        if let Some(existing) = existing {
             if existing != flow.format {
                 let urn = |format: FlowFormat| format.as_format_urn().unwrap_or("unspecified");
                 return Err(Box::new(ActivationPlan {
@@ -453,16 +464,38 @@ pub(super) fn resolve_activation_inner_mxl(
 }
 
 /// Format of the flow `flow_id` in the MXL Domain at `domain_path`, read
-/// from its `<flow_id>.mxl-flow/flow_def.json`. `None` when the flow id is
-/// not a UUID, or the file is missing, unreadable, or has no known format.
-fn read_existing_flow_format(domain_path: &str, flow_id: &str) -> Option<FlowFormat> {
-    Uuid::parse_str(flow_id).ok()?;
+/// from its `<flow_id>.mxl-flow/flow_def.json`. `Ok(None)` when the flow id
+/// is not a UUID or the flow does not exist.
+///
+/// This relies on every writer creating flows with the MXL SDK. The SDK
+/// writes `flow_def.json` into a temporary directory and publishes the
+/// flow directory with an atomic rename, so a `flow_def.json` that exists
+/// is complete. It is an error if that file cannot be read or parsed, or
+/// has no `format` or an unknown one. The SDK requires a supported `format`.
+fn read_existing_flow_format(
+    domain_path: &str,
+    flow_id: &str,
+) -> Result<Option<FlowFormat>, anyhow::Error> {
+    if Uuid::parse_str(flow_id).is_err() {
+        return Ok(None);
+    }
     let path = std::path::Path::new(domain_path)
         .join(format!("{flow_id}.mxl-flow"))
         .join("flow_def.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let format = flow_def::read_flow_def_meta(&text).ok()?.format;
-    (format != FlowFormat::Unspecified).then_some(format)
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(anyhow::Error::new(e).context(format!("reading `{}`", path.display())));
+        }
+    };
+    let format = flow_def::read_flow_def_meta(&text)
+        .with_context(|| format!("parsing `{}`", path.display()))?
+        .format;
+    if format == FlowFormat::Unspecified {
+        anyhow::bail!("`{}` has no `format`", path.display());
+    }
+    Ok(Some(format))
 }
 
 #[cfg(test)]
@@ -787,6 +820,24 @@ mod tests {
         }
 
         #[test]
+        fn activation_to_existing_flow_with_repeated_other_format_fails() {
+            // MXL 1.1.0's mxlsink writes `format` twice.
+            let domain = domain_with_flow_def(Some(&format!(
+                r#"{{"id":"{FLOW_ID_A}","format":"urn:x-nmos:format:audio","media_type":"audio/float32","format":"urn:x-nmos:format:audio"}}"#
+            )));
+            let plan = activate_video_receiver(&domain);
+            assert!(matches!(plan.inner, InnerConfig::Fake { .. }));
+            match plan.ack {
+                ActivationAck::Failure { reason } => assert!(
+                    reason.contains("urn:x-nmos:format:audio")
+                        && reason.contains("urn:x-nmos:format:video"),
+                    "reason must name both formats: {reason}"
+                ),
+                ActivationAck::Success => panic!("expected failure ack for an audio flow"),
+            }
+        }
+
+        #[test]
         fn activation_to_existing_flow_with_same_format_succeeds() {
             let domain = domain_with_flow_def(Some(&video_flow_def(FLOW_ID_A)));
             let plan = activate_video_receiver(&domain);
@@ -798,16 +849,67 @@ mod tests {
         }
 
         #[test]
-        fn activation_to_absent_or_unreadable_flow_succeeds() {
-            for flow_def in [None, Some("not json")] {
-                let domain = domain_with_flow_def(flow_def);
+        fn activation_to_absent_flow_succeeds() {
+            let domain = domain_with_flow_def(None);
+            let plan = activate_video_receiver(&domain);
+            assert!(
+                matches!(plan.inner, InnerConfig::Real(TransportConfig::Mxl { .. })),
+                "expected Real(Mxl), got {:?}",
+                plan.inner
+            );
+            assert!(matches!(plan.ack, ActivationAck::Success));
+        }
+
+        #[test]
+        fn activation_to_existing_flow_with_invalid_flow_def_fails() {
+            for flow_def in [
+                "not json".to_owned(),
+                format!(r#"{{"id":"{FLOW_ID_A}","media_type":"video/v210"}}"#),
+                format!(r#"{{"id":"{FLOW_ID_A}","format":"urn:x-nmos:format:bogus"}}"#),
+            ] {
+                let domain = domain_with_flow_def(Some(&flow_def));
                 let plan = activate_video_receiver(&domain);
                 assert!(
-                    matches!(plan.inner, InnerConfig::Real(TransportConfig::Mxl { .. })),
-                    "expected Real(Mxl) for flow_def {flow_def:?}, got {:?}",
+                    matches!(plan.inner, InnerConfig::Fake { .. }),
+                    "expected Fake for flow_def {flow_def:?}, got {:?}",
                     plan.inner
                 );
-                assert!(matches!(plan.ack, ActivationAck::Success));
+                match plan.ack {
+                    ActivationAck::Failure { reason } => assert!(
+                        reason.contains("flow_def.json"),
+                        "reason must name the flow_def.json: {reason}"
+                    ),
+                    ActivationAck::Success => {
+                        panic!("expected failure ack for flow_def {flow_def:?}")
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn activation_to_existing_flow_with_unreadable_flow_def_fails() {
+            // A directory fails to read even for root, unlike a file
+            // without read permission.
+            let domain = domain_with_flow_def(None);
+            std::fs::create_dir_all(
+                domain
+                    .path()
+                    .join(format!("{FLOW_ID_A}.mxl-flow"))
+                    .join("flow_def.json"),
+            )
+            .expect("flow_def.json directory");
+            let plan = activate_video_receiver(&domain);
+            assert!(
+                matches!(plan.inner, InnerConfig::Fake { .. }),
+                "expected Fake, got {:?}",
+                plan.inner
+            );
+            match plan.ack {
+                ActivationAck::Failure { reason } => assert!(
+                    reason.contains("reading") && reason.contains("flow_def.json"),
+                    "reason must name the unreadable flow_def.json: {reason}"
+                ),
+                ActivationAck::Success => panic!("expected failure ack"),
             }
         }
     }
