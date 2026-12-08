@@ -74,7 +74,11 @@ jobs:
           pkgconfig "lxml>=5.4" "PyYAML>=6.0.2" "schema>=0.7.7" \
           "toposort>=1.10" "wheezy.template>=3.2.3" "appdirs>=1.4.4" \
           "feedgen>=1.0.0" "networkx>=3.4" "dbus-deviation>=0.6.1"
-        pip install --no-build-isolation "hotdoc~=0.18.0"
+        # The bootstrap theme's npm dependencies include phantomjs 1.9.7,
+        # whose install script downloads from a Bitbucket URL that now
+        # returns 410 Gone. The theme build needs no npm install scripts.
+        npm_config_ignore_scripts=true \
+          pip install --no-build-isolation "hotdoc~=0.18.0"
         echo "$PWD/.venv-hotdoc/bin" >> "$GITHUB_PATH"
 
     - uses: actions-rust-lang/setup-rust-toolchain@150fca883cd4034361b621bd4e6a9d34e5143606
